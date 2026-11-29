@@ -3,7 +3,7 @@ main:
   - initiate-data-processing:
       call: http.post
       args:
-        url: https://us-central1-{Project_ID}.cloudfunctions.net/process_data # Replace with Project ID
+        url: https://us-east1-mlops-lab-511420.cloudfunctions.net/process_data # Replace with Project ID
         body:
           bucket: BUCKET_NAME # Replace with bucket name
           file: data.csv
@@ -12,7 +12,7 @@ main:
   - initiate-model-training:
       call: http.post
       args:
-        url: https://us-central1-{Project_ID}.cloudfunctions.net/train_model # Replace with Project ID
+        url: https://us-east1-mlops-lab-511420.cloudfunctions.net/train_model # Replace with Project ID
         body:
           file: data.csv
       result: model_training_result
@@ -20,7 +20,7 @@ main:
   - initiate-model-serving:
       call: http.post
       args:
-        url: https://us-central1-{Project_ID}.cloudfunctions.net/ml_model_predict # Replace with Project ID
+        url: https://us-east1-mlops-lab-511420.cloudfunctions.net/ml_model_predict # Replace with Project ID
         body:
           features: [5.1, 3.5, 1.4, 0.2]
       result: model_prediction

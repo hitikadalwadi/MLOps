@@ -9,7 +9,7 @@ def load_model():
     global model
     if model is None:
         storage_client = storage.Client()
-        bucket = storage_client.bucket('BUCKET_NAME')
+        bucket = storage_client.bucket('cloud_function_lab_hd')
         blob = bucket.blob('model.pkl')
         blob.download_to_filename('/tmp/model.pkl')
         model = joblib.load('/tmp/model.pkl')

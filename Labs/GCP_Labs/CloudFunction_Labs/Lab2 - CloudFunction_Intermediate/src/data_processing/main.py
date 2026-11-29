@@ -5,7 +5,7 @@ from google.cloud import storage
 
 # Initialize Publisher client and topic path
 publisher = pubsub_v1.PublisherClient()
-topic_path = publisher.topic_path('PROJECT_ID', 'model-training-trigger') # Replace with Project_ID
+topic_path = publisher.topic_path('mlops-lab-511420', 'model-training-trigger') # Replace with Project_ID
 
 
 storage_client = storage.Client()
@@ -32,7 +32,7 @@ def process_data(event, context):
     }
 
     # Publish message to Pub/Sub
-    publisher.publish(topic_path, json.dumps(processed_data).encode('utf-8'))
+    publisher.publish(topic_path, json.dumps(processed_data).encode('utf-8')).result()
 
     print(f"Data from {file_name} processed and message published to {topic_path}")
     print(f"Data Stats: {stats}")

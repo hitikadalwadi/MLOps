@@ -15,7 +15,7 @@ def train_model(event, context):
 
     # Initialize Cloud Storage client
     storage_client = storage.Client()
-    bucket = storage_client.bucket('BUCKET_NAME')
+    bucket = storage_client.bucket('cloud_function_lab_hd')
     blob = bucket.blob(file_name)
     file_contents = blob.download_as_text()
 
