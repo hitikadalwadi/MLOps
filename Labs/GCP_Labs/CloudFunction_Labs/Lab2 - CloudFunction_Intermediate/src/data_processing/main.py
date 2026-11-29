@@ -16,6 +16,12 @@ def process_data(event, context):
     bucket_name = file_data['bucket']
     file_name = file_data['name']
 
+    # The trigger fires for every object in the bucket, including model.pkl and
+    # the _processed/ markers that train_model writes. Only the dataset is CSV.
+    if not file_name.endswith('.csv'):
+        print(f'Ignoring non-CSV object {file_name}')
+        return f'Ignored {file_name}'
+
     bucket = storage_client.bucket(bucket_name)
     blob = bucket.blob(file_name)
     file_contents = blob.download_as_text()

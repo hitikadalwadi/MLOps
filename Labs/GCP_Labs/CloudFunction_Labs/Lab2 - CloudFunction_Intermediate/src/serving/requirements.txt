@@ -1,4 +1,7 @@
+# Pinned exactly, and kept identical to src/training/requirements.txt.
+# Serving unpickles what training pickles, so a version drift between the two
+# functions breaks model loading at run time.
 google-cloud-storage==2.7.0
-joblib==1.2.0
-scikit-learn>=1.0
-numpy>=1.21
+joblib==1.4.2
+scikit-learn==1.6.1
+numpy==2.2.6

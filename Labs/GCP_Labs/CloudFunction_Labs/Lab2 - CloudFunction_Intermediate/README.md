@@ -3,6 +3,15 @@
 
 In this lab we will walk through the process of building a serverless machine learning pipeline using Google Cloud Functions, Pub/Sub, and Workflows and deploying individual functions for data processing, model training, and prediction, orchestrating them into a seamless pipeline. 
 
+## Changes Made
+
+- Changed the dataset from iris to Palmer Penguins.
+- Changed the model from a random forest to HistGradientBoosting.
+- Made the training function skip messages it has already handled.
+- Added a dead-letter topic for messages that keep failing.
+- Made the data processing function ignore files that are not CSVs.
+- Added the IAM grants the lab assumed were already in place.
+- Pinned the library versions so training and serving match.
 
 ---
 
@@ -47,6 +56,7 @@ Each message published to a topic is automatically sent to all subscribers of th
 - **`data-processing-trigger`**: This topic triggers the data processing function when new data is available in the Cloud Storage bucket.
 - **`model-training-trigger`**: This topic triggers the model training function once data processing is complete and the system is ready to train the model.
 - **`model-serving-trigger`**: This topic triggers the model serving function to make predictions after the model has been successfully trained.
+- **`model-training-dead-letter`**: This topic holds training messages that failed repeatedly, so one bad message cannot block the queue.
 
 Create the following Pub/Sub topics:
 
@@ -54,6 +64,30 @@ Create the following Pub/Sub topics:
 gcloud pubsub topics create data-processing-trigger
 gcloud pubsub topics create model-training-trigger
 gcloud pubsub topics create model-serving-trigger
+gcloud pubsub topics create model-training-dead-letter
+```
+
+A dead-letter topic needs a subscription, otherwise the messages sent to it are discarded:
+
+```bash
+gcloud pubsub subscriptions create model-training-dead-letter-sub \
+    --topic=model-training-dead-letter
+```
+---
+## Step 2.5: Grant Permissions to the Function Service Account
+
+Cloud Functions run as `PROJECT_ID@appspot.gserviceaccount.com`. New projects do not give that account any roles, so without these grants every function fails with a 403.
+
+```bash
+export FUNCTION_SA="$(gcloud config get-value project)@appspot.gserviceaccount.com"
+
+gcloud storage buckets add-iam-policy-binding gs://YOUR_BUCKET_NAME \
+    --member="serviceAccount:${FUNCTION_SA}" \
+    --role="roles/storage.objectAdmin"
+
+gcloud pubsub topics add-iam-policy-binding model-training-trigger \
+    --member="serviceAccount:${FUNCTION_SA}" \
+    --role="roles/pubsub.publisher"
 ```
 ---
 ## Step 3: Deploy Cloud Functions for Pipeline Stages
@@ -67,38 +101,80 @@ The function does not directly trigger the next pipeline stage. Instead, it publ
  Deploy the function as follows:
 ``` bash
 gcloud functions deploy process_data \
+    --no-gen2 \
     --runtime python310 \
+    --source ./src/data_processing \
     --trigger-resource YOUR_BUCKET_NAME \
     --trigger-event google.storage.object.finalize \
-    --region us-central1
+    --region us-east1
 ```
 Replace YOUR_BUCKET_NAME with the name of the Cloud Storage bucket.
+
+The trigger fires on every file written to the bucket, so the function ignores anything that is not a `.csv`.
+
+`--no-gen2` is required, because since Cloud SDK 492.0.0 deploys default to 2nd gen, which expects a different function signature than this code uses. `--source` points at the folder holding that function's `main.py`.
 
 ### 3.2 Model Training Function
 The function is triggered by a Pub/Sub message that contains the file name of the dataset to be used for training. The message is encoded in base64, so the first step is to decode the message and extract the file name from the message data.
 It retrieves the file from a specified Cloud Storage bucket using the `bucket` and `blob` objects.
-It uploads the model file to the Cloud Storage bucket, making it accessible for the next stages of the pipeline, such as model serving (prediction).
+It trains a `HistGradientBoostingClassifier` on the four penguin measurements and uploads the model file to the Cloud Storage bucket, making it accessible for the next stages of the pipeline, such as model serving (prediction).
+
+Pub/Sub delivers each message at least once, so the function may receive the same message more than once. It records each message ID it has handled and skips repeats, which makes it safe to retry.
 
 ```bash
 gcloud functions deploy train_model \
+    --no-gen2 \
     --runtime python310 \
+    --source ./src/training \
     --trigger-topic model-training-trigger \
-    --region us-central1 \
+    --region us-east1 \
     --entry-point train_model \
     --timeout 540s \
-    --memory 512MB
+    --memory 512MB \
+    --retry
 ```
+`--retry` redelivers the message when the function raises an error. It is required for the dead-letter policy in Step 3.4 to take effect.
 ### 3.3 Model Serving (Prediction) Function
 The `predict` function is responsible for serving predictions based on a pre-trained machine learning model. It handles HTTP requests, processes input data, and returns model predictions.
 ```bash
 gcloud functions deploy ml_model_predict \
+    --no-gen2 \
     --runtime python310 \
+    --source ./src/serving \
     --trigger-http \
     --allow-unauthenticated \
-    --region us-central1 \
+    --region us-east1 \
     --entry-point predict \
     --timeout 60s \
     --memory 256MB
+```
+
+### 3.4 Dead-Letter Policy for Training
+
+Deploying `train_model` creates its own Pub/Sub subscription. Attach the dead-letter policy to it, so a message that fails five times moves to the dead-letter topic instead of retrying for days.
+
+```bash
+gcloud pubsub subscriptions update \
+    gcf-train_model-us-east1-model-training-trigger \
+    --dead-letter-topic=model-training-dead-letter \
+    --max-delivery-attempts=5
+```
+
+Pub/Sub itself moves the message, so its service account needs permission on both ends:
+
+```bash
+export PROJECT_NUMBER=$(gcloud projects describe $(gcloud config get-value project) \
+    --format="value(projectNumber)")
+export PUBSUB_SA="service-${PROJECT_NUMBER}@gcp-sa-pubsub.iam.gserviceaccount.com"
+
+gcloud pubsub topics add-iam-policy-binding model-training-dead-letter \
+    --member="serviceAccount:${PUBSUB_SA}" \
+    --role="roles/pubsub.publisher"
+
+gcloud pubsub subscriptions add-iam-policy-binding \
+    gcf-train_model-us-east1-model-training-trigger \
+    --member="serviceAccount:${PUBSUB_SA}" \
+    --role="roles/pubsub.subscriber"
 ```
 ---
 ## Step 4: Create the Workflow
@@ -128,17 +204,51 @@ Deploy the workflow as follows:
 ```bash
 gcloud workflows deploy mlops-workflow \
     --source=workflow.yaml \
-    --location=us-central1
+    --location=us-east1
 ```
 ---
 
 ## Step 5: Test the Cloud Functions
 Once the pipeline is set up, test the Cloud Functions with a simple curl request to the prediction function. Replace YOUR_PROJECT_ID with your actual Google Cloud project ID.
 
+Start the pipeline by uploading the dataset. This fires the storage trigger, which runs data processing and then training.
+
 ```bash
-curl -X POST https://us-central1-YOUR_PROJECT_ID.cloudfunctions.net/ml_model_predict \
-    -H "Content-Type: application/json" \
-    -d '{"features": [5.1, 3.5, 1.4, 0.2]}'
+gcloud storage cp data/data.csv gs://YOUR_BUCKET_NAME/data.csv
+gcloud storage ls gs://YOUR_BUCKET_NAME/
 ```
-This will send a request to the prediction function with an array of features. The function should return the predicted class.
+
+Once `model.pkl` appears, request a prediction:
+
+```bash
+curl -X POST https://us-east1-YOUR_PROJECT_ID.cloudfunctions.net/ml_model_predict \
+    -H "Content-Type: application/json" \
+    -d '{"features": [39.1, 18.7, 181, 3750]}'
+```
+This will send a request to the prediction function with an array of features. The four values are bill length, bill depth, flipper length and body mass. The function should return the predicted species, `Adelie` for this example.
+
+To check the dead-letter topic, publish a message naming a file that does not exist. The function fails five times, then the message is moved aside.
+
+```bash
+gcloud pubsub topics publish model-training-trigger \
+    --message='{"file":"does_not_exist.csv"}'
+
+gcloud pubsub subscriptions pull model-training-dead-letter-sub \
+    --auto-ack --limit=5
+```
+---
+## Screenshots
+
+### 1. Deployed functions
+![Deployed functions](screenshots/01-functions-deployed.png)
+
+### 2. Training log
+![Training log](screenshots/02-training-log.png)
+
+### 3. Model in the bucket
+![Bucket contents](screenshots/03-bucket-model.png)
+
+### 4. Prediction response
+![Prediction response](screenshots/04-prediction.png)
+
 
